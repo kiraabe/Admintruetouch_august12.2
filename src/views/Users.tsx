@@ -296,10 +296,11 @@ const Users = () => {
     return partnership?.company_logo || null
   }
 
+  const normalizedSearchTerm = searchTerm.toLowerCase()
   const filteredUsers = users.filter(
     (user) =>
-      user.user_name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      user.email.toLowerCase().includes(searchTerm.toLowerCase()),
+      (user.user_name ?? '').toLowerCase().includes(normalizedSearchTerm) ||
+      (user.email ?? '').toLowerCase().includes(normalizedSearchTerm),
   )
 
   if (loading) {
