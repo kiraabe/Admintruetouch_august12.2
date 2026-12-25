@@ -164,11 +164,29 @@ export async function updateCandidate(
   updates.push(`updated_at = CURRENT_TIMESTAMP`)
   values.push(candidateId)
 
-  const result = await pool.query(
-    `UPDATE candidates SET ${updates.join(', ')} WHERE candidate_id = $${paramCount} RETURNING *`,
-    values
-  )
-  return result.rows[0]
+  const query = `UPDATE candidates SET ${updates.join(', ')} WHERE candidate_id = $${paramCount} RETURNING *`
+  const returnsToAvailable = typeof data.status === 'string' && data.status.toLowerCase() === 'available'
+
+  if (!returnsToAvailable) {
+    const result = await pool.query(query, values)
+    return result.rows[0]
+  }
+
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    const result = await client.query(query, values)
+    if (result.rows[0]) {
+      await client.query('DELETE FROM standard_request_candidates WHERE candidate_id = $1', [candidateId])
+    }
+    await client.query('COMMIT')
+    return result.rows[0]
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  } finally {
+    client.release()
+  }
 }
 
 export async function deleteCandidate(candidateId: string): Promise<boolean> {
