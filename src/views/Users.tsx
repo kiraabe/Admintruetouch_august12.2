@@ -478,7 +478,7 @@ const Users = () => {
                           />
                         ) : null}
                         {!getPartnershipLogo(user.partnership_id) && (
-                          <span>{user.user_name.charAt(0).toUpperCase()}</span>
+                          <span>{(user.user_name?.trim().charAt(0) || '?').toUpperCase()}</span>
                         )}
                       </div>
                       <span className="font-semibold text-gray-900 dark:text-gray-100">{user.user_name}</span>
