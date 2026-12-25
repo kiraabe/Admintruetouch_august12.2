@@ -106,6 +106,7 @@ router.get('/', async (req, res) => {
       page: pageStr,
       limit: limitStr,
       partnership_id: partnershipId,
+      status,
       ...filters
     } = req.query
     const page = Math.max(1, parseInt(pageStr as string) || 1)
@@ -122,6 +123,10 @@ router.get('/', async (req, res) => {
       candidates = await filterCandidates(filters as any)
     } else {
       candidates = await getAllCandidates()
+    }
+
+    if (typeof status === 'string' && status) {
+      candidates = candidates.filter((candidate) => candidate.status?.toLowerCase() === status.toLowerCase())
     }
 
     const total = candidates?.length || 0

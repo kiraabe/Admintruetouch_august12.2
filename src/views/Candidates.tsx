@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router'
+import Cookies from 'js-cookie'
 import Card from '@/components/ui/Card'
 import Button from '@/components/ui/Button'
 import Input from '@/components/ui/Input'
@@ -64,6 +65,8 @@ const RELIGIONS = ['Christianity', 'Islam', 'Hinduism', 'Buddhism', 'Judaism', '
 const LANGUAGES = ['English', 'Spanish', 'French', 'German', 'Mandarin', 'Arabic', 'Portuguese', 'Russian', 'Japanese', 'Hindi']
 const COUNTRIES = ['India', 'Philippines', 'Indonesia', 'Vietnam', 'Thailand', 'Malaysia', 'Singapore', 'Sri Lanka', 'Bangladesh', 'Myanmar', 'Ethiopia']
 const MEDICAL_STATUS = ['Fit', 'Fit with restrictions', 'Unfit', 'Under review', 'Not assessed']
+const CANDIDATE_STATUSES = ['available', 'processing', 'employee'] as const
+type CandidateStatus = typeof CANDIDATE_STATUSES[number]
 
 const Candidates = () => {
   const navigate = useNavigate()
@@ -73,8 +76,9 @@ const Candidates = () => {
   const [searchTerm, setSearchTerm] = useState('')
   const [showFilterModal, setShowFilterModal] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [updatingStatus, setUpdatingStatus] = useState(false)
   const [filters, setFilters] = useState<Partial<Candidate>>({})
-  const [activeTab, setActiveTab] = useState('available')
+  const [activeTab, setActiveTab] = useState<CandidateStatus>('available')
   const [sortColumn, setSortColumn] = useState<string | null>(null)
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('asc')
   const [currentPage, setCurrentPage] = useState(1)
@@ -82,8 +86,10 @@ const Candidates = () => {
   const pageSize = 10
 
   useEffect(() => {
-    fetchCandidates(currentPage)
-  }, [currentPage])
+    const controller = new AbortController()
+    fetchCandidates(currentPage, activeTab, controller.signal)
+    return () => controller.abort()
+  }, [currentPage, activeTab])
 
   const handleSort = (column: string) => {
     if (sortColumn === column) {
@@ -145,12 +151,13 @@ const Candidates = () => {
     }
 
     setFilteredCandidates(filtered)
+    setSelectedCandidates((selected) => selected.filter((id) => filtered.some((candidate) => candidate.candidate_id === id)))
   }, [candidates, searchTerm, filters, activeTab, sortColumn, sortDirection])
 
-  const fetchCandidates = async (page: number) => {
+  const fetchCandidates = async (page: number, status: CandidateStatus = activeTab, signal?: AbortSignal) => {
     try {
       setLoading(true)
-      const response = await fetch(`/api/candidates?page=${page}&limit=${pageSize}`)
+      const response = await fetch(`/api/candidates?page=${page}&limit=${pageSize}&status=${status}`, { signal })
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}: ${response.statusText}`)
       }
@@ -163,20 +170,26 @@ const Candidates = () => {
       }
       const data = JSON.parse(text)
       if (data.success) {
+        const total = data.total || 0
+        if (page > 1 && (page - 1) * pageSize >= total) {
+          setCurrentPage(Math.max(1, Math.ceil(total / pageSize)))
+          return
+        }
         setCandidates(data.data || [])
-        setTotalCandidates(data.total || 0)
+        setTotalCandidates(total)
       } else {
         console.error('API returned success: false', data)
         setCandidates([])
         notify.error('Error', data.message || 'Failed to fetch candidates')
       }
     } catch (error) {
+      if (signal?.aborted) return
       const errorMsg = error instanceof Error ? error.message : 'An unexpected error occurred'
       console.error('Error fetching candidates:', error)
       setCandidates([])
       notify.error('Fetch Error', errorMsg)
     } finally {
-      setLoading(false)
+      if (!signal?.aborted) setLoading(false)
     }
   }
 
@@ -259,11 +272,34 @@ const Candidates = () => {
   }
 
   const handleSelectCandidate = (candidateId: string, checked: boolean) => {
-    if (checked) {
-      setSelectedCandidates([...selectedCandidates, candidateId])
-    } else {
-      setSelectedCandidates(selectedCandidates.filter((id) => id !== candidateId))
+    setSelectedCandidates((selected) => checked
+      ? [...selected, candidateId]
+      : selected.filter((id) => id !== candidateId))
+  }
+
+  const handleStatusChange = async (status: CandidateStatus) => {
+    if (!selectedCandidates.length || updatingStatus) return
+    setUpdatingStatus(true)
+    const token = Cookies.get('token') || localStorage.getItem('token')
+    const results = await Promise.allSettled(selectedCandidates.map(async (candidateId) => {
+      const response = await fetch(`/api/candidates/${encodeURIComponent(candidateId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify({ status }),
+      })
+      if (!response.ok) throw new Error('Failed to update candidate')
+    }))
+    const failedIds = selectedCandidates.filter((_, index) => results[index].status === 'rejected')
+    const moved = selectedCandidates.length - failedIds.length
+    setSelectedCandidates(failedIds)
+    if (moved > 0) {
+      notify.success('Status updated', `${moved} candidate${moved === 1 ? '' : 's'} moved to ${status}.`)
+      await fetchCandidates(currentPage)
     }
+    if (failedIds.length > 0) {
+      notify.error('Update failed', `${failedIds.length} candidate${failedIds.length === 1 ? '' : 's'} could not be updated. Please try again.`)
+    }
+    setUpdatingStatus(false)
   }
 
   return (
@@ -326,17 +362,22 @@ const Candidates = () => {
 
         {/* Tabs */}
         <div className="flex gap-2 border-b border-gray-200 dark:border-gray-700">
-          {['available', 'Processing', 'Employee'].map((tab) => (
+          {CANDIDATE_STATUSES.map((tab) => (
             <button
               key={tab}
-              onClick={() => setActiveTab(tab)}
+              disabled={updatingStatus}
+              onClick={() => {
+                setSelectedCandidates([])
+                setCurrentPage(1)
+                setActiveTab(tab)
+              }}
               className={`px-4 py-2 font-medium transition-colors ${
                 activeTab === tab
                   ? 'text-primary border-b-2 border-primary'
                   : 'text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-gray-300'
               }`}
             >
-              {tab}
+              <span className="capitalize">{tab}</span>
             </button>
           ))}
         </div>
@@ -393,6 +434,17 @@ const Candidates = () => {
           </button>
         </div>
 
+        {selectedCandidates.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2" aria-live="polite">
+            <span className="text-sm font-medium mr-2">{selectedCandidates.length} selected</span>
+            {CANDIDATE_STATUSES.filter((status) => status !== activeTab).map((status) => (
+              <Button key={status} size="sm" disabled={updatingStatus} onClick={() => handleStatusChange(status)}>
+                Move to <span className="capitalize">{status}</span>
+              </Button>
+            ))}
+          </div>
+        )}
+
         {/* Table */}
         <div className="overflow-x-auto">
           <table className="w-full text-sm border-collapse">
@@ -404,7 +456,9 @@ const Candidates = () => {
                       selectedCandidates.length === filteredCandidates.length &&
                       filteredCandidates.length > 0
                     }
-                    onChange={(checked) => handleSelectAll(checked as boolean)}
+                    aria-label="Select all visible candidates"
+                    disabled={loading || updatingStatus || filteredCandidates.length === 0}
+                    onChange={(_, event) => handleSelectAll(event.target.checked)}
                   />
                 </th>
                 <th
@@ -492,9 +546,9 @@ const Candidates = () => {
                     </svg>
                   </div>
                 </th>
-                {(activeTab === 'Employee' || activeTab === 'Processing') && (
+                {(activeTab === 'employee' || activeTab === 'processing') && (
                   <th className="text-left py-3 px-4">
-                    {activeTab === 'Employee' ? 'Employed by' : 'Processed by'}
+                    {activeTab === 'employee' ? 'Employed by' : 'Processed by'}
                   </th>
                 )}
                 <th
@@ -556,7 +610,9 @@ const Candidates = () => {
                     <td className="py-3 px-4 w-12">
                       <Checkbox
                         checked={selectedCandidates.includes(candidate.candidate_id)}
-                        onChange={(checked) => handleSelectCandidate(candidate.candidate_id, checked as boolean)}
+                        aria-label={`Select ${candidate.name}`}
+                        disabled={updatingStatus}
+                        onChange={(_, event) => handleSelectCandidate(candidate.candidate_id, event.target.checked)}
                       />
                     </td>
                     <td className="py-3 px-4 font-semibold">
@@ -578,7 +634,7 @@ const Candidates = () => {
                     </td>
                     <td className="py-3 px-4 text-gray-600 dark:text-gray-400">{candidate.nationality || '-'}</td>
                     <td className="py-3 px-4 text-gray-600 dark:text-gray-400">{candidate.preferred_work_country || '-'}</td>
-                    {(activeTab === 'Employee' || activeTab === 'Processing') && (
+                    {(activeTab === 'employee' || activeTab === 'processing') && (
                       <td className="py-3 px-4 text-gray-600 dark:text-gray-400">
                         {candidate.employed_by || '-'}
                       </td>
@@ -663,7 +719,12 @@ const Candidates = () => {
               currentPage={currentPage}
               pageSize={pageSize}
               total={totalCandidates}
-              onChange={(page) => setCurrentPage(page)}
+              onChange={(page) => {
+                if (!updatingStatus) {
+                  setSelectedCandidates([])
+                  setCurrentPage(page)
+                }
+              }}
             />
           )}
         </div>
